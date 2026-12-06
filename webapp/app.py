@@ -18,9 +18,11 @@ from typing import Optional, Dict, Any
 from collections import deque, defaultdict
 from contextlib import asynccontextmanager
 
-# Ensure writable matplotlib dir before any ML imports
+# Ensure writable matplotlib and scapy config dirs before any ML / networking imports
 if "MPLCONFIGDIR" not in os.environ:
     os.environ["MPLCONFIGDIR"] = os.path.join(tempfile.gettempdir(), ".matplotlib")
+if "XDG_CONFIG_HOME" not in os.environ:
+    os.environ["XDG_CONFIG_HOME"] = os.path.join(tempfile.gettempdir(), ".config")
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = PROJECT_ROOT / "src"
@@ -37,9 +39,14 @@ from pydantic import BaseModel
 
 # Canonical 22 training features from ddos_detector.py
 from ddos_detector import FEATURES as TRAINING_FEATURES
+from policy_engine import FLEAMPolicyEngine
+
+policy_engine = FLEAMPolicyEngine(alert_threshold=3, window_seconds=60.0)
 
 MODEL_PATHS = [
+    PROJECT_ROOT / "docs" / "global_model.keras",
     PROJECT_ROOT / "docs" / "global_model.h5",
+    PROJECT_ROOT / "models" / "global_model.keras",
     PROJECT_ROOT / "models" / "global_model.h5",
 ]
 SCALER_PATHS = [
@@ -58,7 +65,7 @@ RESOLVED_SCALER_PATH: Optional[str] = None
 
 INFERENCE_LOCK = threading.Lock()
 
-
+#001
 def load_artifacts() -> None:
     """Load model and scaler strictly read-only once at startup."""
     global GLOBAL_MODEL, GLOBAL_SCALER, RESOLVED_MODEL_PATH, RESOLVED_SCALER_PATH
@@ -390,26 +397,43 @@ class LivePipelineManager:
 
                 if not packets:
                     continue
-                for pkt in packets:
+
+                allowed_packets = list(packets)
+                for pkt in allowed_packets:
                     writer.write(pkt)
 
-                df_flows = extract_features_inline(packets)
+                df_flows = extract_features_inline(allowed_packets)
                 if df_flows.empty:
                     continue
 
                 with INFERENCE_LOCK:
                     df_pred = predict_flows(df_flows, threshold=self.threshold)
 
+                # Filter out flows originating from devices that are already blocked
+                unblocked_rows = []
+                for idx, row in df_pred.iterrows():
+                    src_ip_val = row.get("Src IP")
+                    clean_src = str(src_ip_val).strip() if src_ip_val else ""
+                    if clean_src and policy_engine.is_ip_blocked(clean_src):
+                        # Device is already blocked -> drop silently from dataset and table
+                        continue
+                    unblocked_rows.append(row)
+
+                if not unblocked_rows:
+                    continue
+
+                df_active = pd.DataFrame(unblocked_rows)
+
                 hdr_ds = not os.path.exists(self.dataset_csv)
                 df_flows.to_csv(self.dataset_csv, mode="a", header=hdr_ds, index=False)
                 hdr_pred = not os.path.exists(self.predicted_csv)
-                df_pred.to_csv(self.predicted_csv, mode="a", header=hdr_pred, index=False)
+                df_active.to_csv(self.predicted_csv, mode="a", header=hdr_pred, index=False)
                 hdr_p = not os.path.exists(self.predictions_csv)
-                df_pred[["probability", "verdict"]].to_csv(
+                df_active[["probability", "verdict"]].to_csv(
                     self.predictions_csv, mode="a", header=hdr_p, index=False
                 )
 
-                for _, row in df_pred.iterrows():
+                for _, row in df_active.iterrows():
                     verdict = str(row["verdict"])
                     prob    = float(row["probability"])
                     self.total_classified += 1
@@ -417,6 +441,24 @@ class LivePipelineManager:
                         self.ddos_count += 1
                     else:
                         self.benign_count += 1
+
+                    # Check for repeat attacking devices in live streaming
+                    src_ip_val = row.get("Src IP")
+                    repeat_alert = None
+                    if src_ip_val:
+                        clean_src = str(src_ip_val).strip()
+                        threat_rep = policy_engine.record_flow(
+                            src_ip=clean_src,
+                            is_ddos=(verdict == "DDoS"),
+                            confidence=prob
+                        )
+                        if threat_rep:
+                            repeat_alert = {
+                                "ip": threat_rep.ip,
+                                "count": threat_rep.total_attacks,
+                                "level": threat_rep.threat_level,
+                                "rule": threat_rep.mitigation_rule
+                            }
 
                     ts_raw = row.get("Timestamp", time.time())
                     try:
@@ -427,13 +469,15 @@ class LivePipelineManager:
                     proto_disp = str(row.get("Protocol_Name", row.get("Protocol", "?")))
 
                     event = {
-                        "time":        ts_str,
-                        "src":         f"{row.get('Src IP','0.0.0.0')}:{int(row.get('Src Port',0))}",
-                        "dst":         f"{row.get('Dst IP','0.0.0.0')}:{int(row.get('Dst Port',0))}",
-                        "proto":       proto_disp,
-                        "packets":     int(row.get("Total Packets", 1)),
-                        "probability": round(prob, 4),
-                        "verdict":     verdict,
+                        "time":         ts_str,
+                        "src":          f"{row.get('Src IP','0.0.0.0')}:{int(row.get('Src Port',0))}",
+                        "dst":          f"{row.get('Dst IP','0.0.0.0')}:{int(row.get('Dst Port',0))}",
+                        "proto":        proto_disp,
+                        "packets":      int(row.get("Total Packets", 1)),
+                        "probability":  round(prob, 4),
+                        "verdict":      verdict,
+                        "is_blocked":   repeat_alert is not None,
+                        "repeat_alert": repeat_alert,
                         "counters": {
                             "total":   self.total_classified,
                             "attacks": self.ddos_count,
@@ -551,35 +595,35 @@ async def predict_csv(file: UploadFile = File(...)):
         for i in range(min(500, total_rows))
     ]
 
+    # Run FLEAM Attacker Device Analysis
+    threat_reports = policy_engine.analyze_batch_dataframe(
+        df_raw,
+        predictions=np.where(verdicts == "DDoS", 1, 0),
+        confidences=all_probs
+    )
+
+    repeat_attackers = [
+        {
+            "ip": tr.ip,
+            "attack_count": tr.total_attacks,
+            "avg_confidence": round(tr.avg_confidence * 100, 2),
+            "threat_level": tr.threat_level,
+            "category": tr.behavioral_category,
+            "signature": tr.primary_signature,
+            "mitigation_rule": tr.mitigation_rule,
+        }
+        for tr in threat_reports
+    ]
+
     result: Dict[str, Any] = {
         "total":             total_rows,
         "attacks":           attacks,
         "benign":            benign,
         "attack_percentage": round(attacks / total_rows * 100, 2) if total_rows else 0.0,
         "avg_confidence":    round(avg_conf, 4),
+        "repeat_attackers":  repeat_attackers,
         "first_500_rows":    first_500,
     }
-
-    if "label" in col_map:
-        raw_labels = df_raw[col_map["label"]].astype(str).str.strip()
-        y_true = np.where(raw_labels.str.upper().isin(["DDOS", "1"]), 1, 0)
-        y_pred = (all_probs >= 0.50).astype(int)
-        tp = int(((y_pred == 1) & (y_true == 1)).sum())
-        tn = int(((y_pred == 0) & (y_true == 0)).sum())
-        fp = int(((y_pred == 1) & (y_true == 0)).sum())
-        fn = int(((y_pred == 0) & (y_true == 1)).sum())
-        acc  = (tp + tn) / total_rows if total_rows else 0.0
-        prec = tp / (tp + fp) if (tp + fp) else 0.0
-        rec  = tp / (tp + fn) if (tp + fn) else 0.0
-        f1   = 2 * prec * rec / (prec + rec) if (prec + rec) else 0.0
-        result["metrics"] = {
-            "has_ground_truth": True,
-            "accuracy":  round(acc * 100, 2),
-            "precision": round(prec * 100, 2),
-            "recall":    round(rec * 100, 2),
-            "f1":        round(f1 * 100, 2),
-            "tp": tp, "tn": tn, "fp": fp, "fn": fn,
-        }
 
     return result
 
@@ -621,6 +665,31 @@ async def reset_live_capture():
     pipeline_mgr.stop()
     pipeline_mgr.reset_counters()
     return {"status": "reset", "message": "Live capture session reset. Ready to start."}
+
+
+class BlockRequest(BaseModel):
+    ip: str
+    enforce_firewall: Optional[bool] = True
+
+
+@app.get("/api/blocked-devices")
+async def get_blocked_devices():
+    """Return all currently blocked / quarantined devices."""
+    return {"blocked": policy_engine.get_blocked_list()}
+
+
+@app.post("/api/block-device")
+async def manual_block_device(req: BlockRequest):
+    """Manually block a device IP and apply OS firewall rule."""
+    info = policy_engine.block_ip(req.ip, reason="Manual Block via Dashboard", enforce_os_firewall=req.enforce_firewall)
+    return {"status": "blocked", "info": info}
+
+
+@app.post("/api/unblock-device")
+async def manual_unblock_device(req: BlockRequest):
+    """Unblock a quarantined device IP and remove OS firewall rule."""
+    success, msg = policy_engine.unblock_ip(req.ip, enforce_os_firewall=req.enforce_firewall)
+    return {"status": "unblocked", "ip": req.ip, "firewall_status": msg}
 
 
 @app.get("/api/live/stream")

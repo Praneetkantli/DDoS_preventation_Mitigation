@@ -28,6 +28,9 @@ from utils import (  # noqa: E402
     load_scaler_strict,         # inference-only — errors if scaler.pkl missing
     ensure_dir,
 )
+from policy_engine import FLEAMPolicyEngine
+
+policy_engine = FLEAMPolicyEngine(alert_threshold=3, window_seconds=60.0)
 
 log = get_logger("live_predict")
 
@@ -46,15 +49,22 @@ import pandas as pd
 # Model loader
 # ─────────────────────────────────────────────────────────────────────────────
 
-def load_model(model_path: str = MODEL_PATH) -> tf.keras.Model:
+def load_model(model_path: str = None) -> tf.keras.Model:
     """
     Load the pre-trained Keras model (read-only, compile=False).
     No weights are changed. No retraining occurs.
     """
+    if model_path is None:
+        keras_path = MODEL_PATH.replace(".h5", ".keras")
+        if os.path.exists(keras_path):
+            model_path = keras_path
+        else:
+            model_path = MODEL_PATH
+
     if not os.path.exists(model_path):
         raise FileNotFoundError(
             f"Model not found: {model_path}\n"
-            "Run ddos_main.py first to generate global_model.h5."
+            "Run ddos_main.py first to generate global_model.keras or global_model.h5."
         )
     log.info("Loading model: %s", model_path)
     model = tf.keras.models.load_model(model_path, compile=False)
@@ -298,6 +308,26 @@ def run_inference(
     # ── Step 4+5: Scale + predict ─────────────────────────────────────────────
     results = predict_flows(df_features, model, scaler, threshold)
 
+    # ── Step 5b: FLEAM Device Tracking (Check for repeat attacking devices) ──
+    batch_threats = policy_engine.analyze_batch_dataframe(
+        df_raw,
+        results["Prediction"].values,
+        results["Confidence"].values
+    )
+    if batch_threats:
+        print("\n" + "=" * 72)
+        print(" [FLEAM] ATTACKER-CENTRIC DEVICE ANALYSIS (REPEAT OFFENDERS)")
+        print("=" * 72)
+        print(f" {'Rank':<5} {'Source IP':<22} {'DDoS Count':<12} {'Avg Conf':<10} {'Threat Level'}")
+        print(" " + "─" * 70)
+        for idx, threat in enumerate(batch_threats[:10], start=1):
+            print(f" {idx:<5} {threat.ip:<22} {threat.total_attacks:<12} {threat.avg_confidence*100:>6.2f}%    {threat.threat_level}")
+        print(" " + "─" * 70)
+        print(" Suggested Mitigation:")
+        for threat in batch_threats[:3]:
+            print(f"   {threat.mitigation_rule}")
+        print("=" * 72 + "\n")
+
     # ── Step 6: Console output ────────────────────────────────────────────────
     print_predictions(results, show_all=show_all)
 
@@ -359,6 +389,25 @@ def watch_and_predict(
                     df_features = new_rows[feat_cols].copy()
 
                     results = predict_flows(df_features, model, scaler, threshold)
+
+                    # Check for repeat attacks in live streaming
+                    ip_col = None
+                    for c in ["Src IP", "Source IP", "src_ip", "Source"]:
+                        if c in new_rows.columns:
+                            ip_col = c
+                            break
+
+                    if ip_col:
+                        for row_i, (_, r_data) in enumerate(new_rows.iterrows()):
+                            pred_val = results.iloc[row_i]["Prediction"]
+                            conf_val = results.iloc[row_i]["Confidence"]
+                            src_ip_val = r_data.get(ip_col)
+                            policy_engine.record_flow(
+                                src_ip=src_ip_val,
+                                is_ddos=(pred_val == 1),
+                                confidence=conf_val
+                            )
+
                     print_predictions(results, show_all=False)
 
                     # Append to predictions.csv

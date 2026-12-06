@@ -5,6 +5,7 @@ Run via: python ddos_main.py
 """
 
 import os
+import pickle
 import pandas as pd
 import numpy as np
 import tensorflow as tf
@@ -22,9 +23,12 @@ NON_IID = True
 # Output paths
 BASE_DIR         = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR          = os.path.abspath(os.path.join(BASE_DIR, "..", "docs"))
+ROOT_DIR         = os.path.abspath(os.path.join(BASE_DIR, ".."))
 CONVERGENCE_PLOT = os.path.join(OUT_DIR, "convergence_plot.png")
 ROC_PLOT         = os.path.join(OUT_DIR, "roc_curve.png")
 MODEL_PATH       = os.path.join(OUT_DIR, "global_model.h5")
+MODEL_KERAS_PATH = os.path.join(OUT_DIR, "global_model.keras")
+SCALER_PATH      = os.path.join(ROOT_DIR, "scaler.pkl")
 
 #  Features 
 FEATURES = [
@@ -41,7 +45,7 @@ LABEL_COL  = "Label"
 DDOS_LABEL = "DDoS"
 
 
-#  Data Loading 
+#  Data Loading 002
 def load_cicids2017(file_path):
     """Load CICIDS2017 CSV, strip whitespace from column names and labels."""
     print(f"[OK] Loading {file_path} ...")
@@ -52,7 +56,7 @@ def load_cicids2017(file_path):
     return df
 
 
-#  Labelling 
+#  Labelling 003
 def label_ddos(df):
     """Binary label: 1 = DDoS, 0 = BENIGN. Drop any other labels."""
     df = df[df[LABEL_COL].isin([DDOS_LABEL, "BENIGN"])].copy()
@@ -64,7 +68,7 @@ def label_ddos(df):
     return df
 
 
-#  Preprocessing 
+#  Preprocessing 004
 def preprocess(df, scaler=None, fit_scaler=True):
     """Select features, replace inf/nan, scale."""
     available = [f for f in FEATURES if f in df.columns]
@@ -90,47 +94,54 @@ def split_clients_iid(X, y, num_clients=3):
     return clients
 
 
-#  Non-IID Split 
+#  Non-IID Split 006
 def split_clients_non_iid(X, y, num_clients=3):
     """
-    Non-IID distribution for 3 clients:
-      Client 1  80% DDoS-heavy
-      Client 2  balanced (~50/50)
-      Client 3  80% BENIGN-heavy
+    Non-IID distribution across num_clients clients using 100% of training data.
+    Clients are assigned skewed DDoS rates ranging from DDoS-heavy to BENIGN-heavy.
+    All training data is consumed across roughly equal client sizes.
     """
-    ddos_idx  = np.where(y == 1)[0]
+    ddos_idx   = np.where(y == 1)[0]
     benign_idx = np.where(y == 0)[0]
     np.random.seed(42)
     np.random.shuffle(ddos_idx)
     np.random.shuffle(benign_idx)
 
     n_ddos, n_benign = len(ddos_idx), len(benign_idx)
-    shard = min(n_ddos, n_benign) // num_clients
 
-    # Client 1: 80% DDoS
-    c1_ddos   = ddos_idx[:int(shard * 0.8)]
-    c1_benign = benign_idx[:int(shard * 0.2)]
-    c1_idx    = np.concatenate([c1_ddos, c1_benign])
+    # Assign skewed DDoS weights from heavy DDoS to heavy BENIGN
+    if num_clients == 1:
+        ddos_weights = np.array([1.0])
+        benign_weights = np.array([1.0])
+    else:
+        ratios = np.linspace(0.9, 0.1, num_clients)
+        ddos_weights = ratios / ratios.sum()
+        benign_weights = (1.0 - ratios) / (1.0 - ratios).sum()
 
-    # Client 2: ~50/50 balanced
-    c2_ddos   = ddos_idx[int(shard * 0.8): int(shard * 0.8) + shard // 2]
-    c2_benign = benign_idx[int(shard * 0.2): int(shard * 0.2) + shard // 2]
-    c2_idx    = np.concatenate([c2_ddos, c2_benign])
+    ddos_counts = (ddos_weights * n_ddos).astype(int)
+    benign_counts = (benign_weights * n_benign).astype(int)
 
-    # Client 3: 80% BENIGN
-    c3_ddos   = ddos_idx[int(shard * 0.8) + shard // 2: int(shard * 0.8) + shard // 2 + int(shard * 0.2)]
-    c3_benign = benign_idx[int(shard * 0.2) + shard // 2: int(shard * 0.2) + shard // 2 + int(shard * 0.8)]
-    c3_idx    = np.concatenate([c3_ddos, c3_benign])
+    # Distribute any remainder so all samples are assigned
+    ddos_counts[-1] += n_ddos - ddos_counts.sum()
+    benign_counts[-1] += n_benign - benign_counts.sum()
 
     clients = []
-    for idx in [c1_idx, c2_idx, c3_idx]:
+    d_ptr, b_ptr = 0, 0
+    for dc, bc in zip(ddos_counts, benign_counts):
+        idx = np.concatenate([
+            ddos_idx[d_ptr: d_ptr + dc],
+            benign_idx[b_ptr: b_ptr + bc]
+        ])
         np.random.shuffle(idx)
         clients.append((X[idx], y[idx]))
+        d_ptr += dc
+        b_ptr += bc
+
     return clients
 
 
-#  Model 
-def build_model(input_dim):
+#  Model 007
+def build_model(input_dim, lr=0.001):
     """Build model using explicit Input() layer (avoids Keras warning)."""
     model = tf.keras.Sequential([
         tf.keras.Input(shape=(input_dim,)),          # Fix #1: explicit Input layer
@@ -140,18 +151,33 @@ def build_model(input_dim):
         tf.keras.layers.Dense(16, activation="relu"),
         tf.keras.layers.Dense(1, activation="sigmoid")
     ])
-    model.compile(optimizer="adam", loss="binary_crossentropy", metrics=["accuracy"])
+    model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=lr), loss="binary_crossentropy", metrics=["accuracy"])
     return model
 
 
 #  FedAvg Helpers 
-def local_train(weights, X, y, epochs=3, batch_size=256):
-    model = build_model(X.shape[1])
+def summarize_weights(weights):
+    """Returns a short human-readable summary of weights (L2 norm and layer means)."""
+    layer_summaries = []
+    total_l2 = 0.0
+    for i, w in enumerate(weights):
+        l2 = float(np.linalg.norm(w))
+        mean = float(np.mean(w))
+        total_l2 += l2 ** 2
+        layer_summaries.append(f"L{i}:mean={mean:+.4f},norm={l2:.2f}")
+    total_norm = np.sqrt(total_l2)
+    return f"||W||={total_norm:.4f} [" + ", ".join(layer_summaries[:4]) + "...]"
+
+# Local Training 008
+def local_train(weights, X, y, epochs=3, batch_size=256, lr=0.001):
+    model = build_model(X.shape[1], lr=lr)
     model.set_weights(weights)
-    model.fit(X, y, epochs=epochs, batch_size=batch_size, verbose=0)
-    return model.get_weights(), len(X)
+    history = model.fit(X, y, epochs=epochs, batch_size=batch_size, verbose=0)
+    train_loss = float(history.history["loss"][-1])
+    train_acc = float(history.history["accuracy"][-1])
+    return model.get_weights(), len(X), train_loss, train_acc
 
-
+#  FedAvg Aggregation 009
 def federated_average(all_weights, all_sizes):
     total = sum(all_sizes)
     return [
@@ -160,7 +186,7 @@ def federated_average(all_weights, all_sizes):
     ]
 
 
-#  Metrics 
+#  Metrics 010
 def evaluate_model(model, X, y):
     loss, acc = model.evaluate(X, y, verbose=0)
     y_pred = (model.predict(X, verbose=0) > 0.5).astype(int).flatten()
@@ -175,7 +201,7 @@ def evaluate_model(model, X, y):
                 f1=f1, tp=tp, tn=tn, fp=fp, fn=fn)
 
 
-#  Convergence Plot 
+#  Convergence Plot 011
 def plot_convergence(round_losses, round_accs, save_path):
     rounds = list(range(1, len(round_losses) + 1))
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4))
@@ -196,7 +222,7 @@ def plot_convergence(round_losses, round_accs, save_path):
     print(f"[OK] Convergence plot saved  {save_path}")
 
 
-#  ROC Curve 
+#  ROC Curve 012
 def plot_roc(model, X_test, y_test, save_path):
     y_scores = model.predict(X_test, verbose=0).flatten()
     fpr, tpr, _ = roc_curve(y_test, y_scores)
@@ -217,24 +243,48 @@ def plot_roc(model, X_test, y_test, save_path):
     return roc_auc
 
 
-#  Main Entry 
+#  Main Entry  001
 def run_ddos_detection(data_path, num_clients=3, num_rounds=10,
-                       test_size=0.2, non_iid=NON_IID):
+                       test_size=0.2, non_iid=NON_IID, from_scratch=False):
+
+    load_target = MODEL_KERAS_PATH if os.path.exists(MODEL_KERAS_PATH) else (MODEL_PATH if os.path.exists(MODEL_PATH) else None)
+    is_finetune = (load_target is not None) and (not from_scratch)
 
     print("\n" + "=" * 60)
     print("   DDoS Detection  Federated Learning (CICIDS2017)")
     mode_tag = "Non-IID" if non_iid else "IID"
+    train_mode = "Fine-Tuning (Updating Global Model)" if is_finetune else "Training From Scratch"
     print(f"   Distribution mode: {mode_tag}")
+    print(f"   Mode:              {train_mode}")
     print("=" * 60)
 
     # Load & label
     df = load_cicids2017(data_path)
     df = label_ddos(df)
 
-    # Preprocess
-    X, y, scaler = preprocess(df, fit_scaler=True)
+    # Preprocess & Scaler management
+    scaler = None
+    if is_finetune and os.path.exists(SCALER_PATH):
+        try:
+            with open(SCALER_PATH, "rb") as f:
+                scaler = pickle.load(f)
+            print(f"[OK] Loaded existing scaler from {SCALER_PATH}")
+            X, y, scaler = preprocess(df, scaler=scaler, fit_scaler=False)
+        except Exception as e:
+            print(f"[WARN] Failed to load scaler ({e}). Fitting a new scaler.")
+            X, y, scaler = preprocess(df, fit_scaler=True)
+    else:
+        X, y, scaler = preprocess(df, fit_scaler=True)
+        # Save fitted scaler
+        try:
+            with open(SCALER_PATH, "wb") as f:
+                pickle.dump(scaler, f)
+            print(f"[OK] Saved scaler to {SCALER_PATH}")
+        except Exception as e:
+            print(f"[WARN] Could not save scaler: {e}")
 
-    # Train / test split (stratified)
+    # Train / test split (stratified) 005
+
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=test_size, random_state=42, stratify=y
     )
@@ -251,9 +301,29 @@ def run_ddos_detection(data_path, num_clients=3, num_rounds=10,
     for i, (cx, cy) in enumerate(clients):
         print(f"    Client {i+1}: {len(cx):,} samples | DDoS rate: {cy.mean()*100:.1f}%")
 
-    # FedAvg training loop
-    global_model   = build_model(X_train.shape[1])
-    global_weights = global_model.get_weights()
+    # FedAvg training loop initialization
+    lr = 0.00005 if is_finetune else 0.001
+    local_epochs = 1 if is_finetune else 3
+
+    if is_finetune:
+        try:
+            print(f"\n[OK] Loading existing global model from {load_target} to fine-tune...")
+            global_model = tf.keras.models.load_model(load_target)
+            global_weights = global_model.get_weights()
+            print(f"[OK] Fine-tuning with learning rate: {lr}, local epochs per round: {local_epochs}")
+        except Exception as e:
+            print(f"[WARN] Failed to load {load_target} ({e}). Initializing fresh model.")
+            global_model   = build_model(X_train.shape[1], lr=lr)
+            global_weights = global_model.get_weights()
+    else:
+        global_model   = build_model(X_train.shape[1], lr=lr)
+        global_weights = global_model.get_weights()
+
+    # Baseline evaluation before starting rounds
+    init_eval_m = build_model(X_test.shape[1], lr=lr)
+    init_eval_m.set_weights(global_weights)
+    init_loss, init_acc = init_eval_m.evaluate(X_test, y_test, verbose=0)
+    print(f"\n[OK] Pre-training Baseline (Round 0)  Loss: {init_loss:.4f}  Accuracy: {init_acc*100:.2f}%")
 
     print(f"\n{''*60}")
     print(f"  Starting FedAvg  {num_rounds} communication rounds  [{mode_tag}]")
@@ -263,20 +333,28 @@ def run_ddos_detection(data_path, num_clients=3, num_rounds=10,
     last_local_weights = []         # keep last round's per-client weights
 
     for rnd in range(1, num_rounds + 1):
+        print(f"\n--- Round {rnd}/{num_rounds} ---")
+        print(f"  [Global -> Clients] Broadcast Weights: {summarize_weights(global_weights)}")
+
         local_wts, local_sizes = [], []
-        for cx, cy in clients:
-            lw, ls = local_train(global_weights, cx, cy)
+        for i, (cx, cy) in enumerate(clients):
+            lw, ls, c_loss, c_acc = local_train(global_weights, cx, cy, epochs=local_epochs, lr=lr)
             local_wts.append(lw)
             local_sizes.append(ls)
+            print(f"  Client {i+1} ({ls:,} samples, {cy.mean()*100:.1f}% DDoS): "
+                  f"Loss: {c_loss:.4f} | Acc: {c_acc*100:.2f}% | Upload Weights: {summarize_weights(lw)}")
+
         global_weights = federated_average(local_wts, local_sizes)
         last_local_weights = local_wts          # save for comparison
 
-        eval_m = build_model(X_test.shape[1])
+        print(f"  [FedAvg Aggregation Done] New Global Weights: {summarize_weights(global_weights)}")
+
+        eval_m = build_model(X_test.shape[1], lr=lr)
         eval_m.set_weights(global_weights)
         loss, acc = eval_m.evaluate(X_test, y_test, verbose=0)
         round_losses.append(loss)
         round_accs.append(acc)
-        print(f"  Round {rnd:2d}/{num_rounds}  Loss: {loss:.4f}  Accuracy: {acc*100:.2f}%")
+        print(f"  --> Global Test Evaluation: Loss: {loss:.4f} | Accuracy: {acc*100:.2f}%")
 
     #  Final global model 
     final_model = build_model(X_test.shape[1])
@@ -310,10 +388,11 @@ def run_ddos_detection(data_path, num_clients=3, num_rounds=10,
     print(f"  {''*22}")
     print(f"  {'Global':<12} {m['acc']*100:>9.2f}%")
 
-    #  Save global model 
+    #  Save global model (native .keras and legacy .h5 for full backwards compatibility)
     os.makedirs(OUT_DIR, exist_ok=True)
+    final_model.save(MODEL_KERAS_PATH)
     final_model.save(MODEL_PATH)
-    print(f"\n[OK] Global model saved  {MODEL_PATH}")
+    print(f"\n[OK] Global model saved  {MODEL_KERAS_PATH} & {MODEL_PATH}")
 
     #  Convergence plot 
     plot_convergence(round_losses, round_accs, CONVERGENCE_PLOT)

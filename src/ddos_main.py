@@ -22,6 +22,7 @@ def main():
     parser.add_argument("--clients",   type=int, default=3,   help="Number of federated clients (default: 3)")
     parser.add_argument("--rounds",    type=int, default=10,  help="Number of FedAvg rounds (default: 10)")
     parser.add_argument("--test-size", type=float, default=0.2, help="Test split ratio (default: 0.2)")
+    parser.add_argument("--from-scratch", action="store_true", help="Reset and train from scratch instead of fine-tuning existing model")
     args = parser.parse_args()
 
     run_ddos_detection(
@@ -29,6 +30,7 @@ def main():
         num_clients=args.clients,
         num_rounds=args.rounds,
         test_size=args.test_size,
+        from_scratch=args.from_scratch,
     )
 
 if __name__ == "__main__":

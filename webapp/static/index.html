@@ -315,42 +315,6 @@
       white-space: pre-wrap;
     }
 
-    .metrics-grid {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 12px;
-      margin-bottom: 16px;
-    }
-    .metric-item {
-      background: var(--card-bg);
-      border: 1px solid var(--card-border);
-      border-radius: 8px;
-      padding: 12px;
-      text-align: center;
-    }
-    .metric-num {
-      font-size: 20px;
-      font-weight: 700;
-      color: var(--primary);
-      margin-top: 4px;
-    }
-
-    .matrix-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
-      max-width: 400px;
-      margin: 12px auto;
-    }
-    .matrix-cell {
-      background: rgba(255, 255, 255, 0.03);
-      border: 1px solid var(--card-border);
-      border-radius: 6px;
-      padding: 10px;
-      text-align: center;
-    }
-    .matrix-title { font-size: 11px; color: var(--text-muted); }
-    .matrix-val { font-size: 16px; font-weight: 700; margin-top: 2px; }
 
     .table-wrapper {
       max-height: 480px;
@@ -507,44 +471,29 @@
           </div>
         </div>
 
-        <div class="card" id="metrics-card" style="display: none;">
-          <h2>Ground Truth Performance Evaluation</h2>
-          <div class="metrics-grid">
-            <div class="metric-item">
-              <div class="stat-label">Accuracy</div>
-              <div class="metric-num" id="metric-acc">0%</div>
-            </div>
-            <div class="metric-item">
-              <div class="stat-label">Precision</div>
-              <div class="metric-num" id="metric-prec">0%</div>
-            </div>
-            <div class="metric-item">
-              <div class="stat-label">Recall</div>
-              <div class="metric-num" id="metric-rec">0%</div>
-            </div>
-            <div class="metric-item">
-              <div class="stat-label">F1-Score</div>
-              <div class="metric-num" id="metric-f1">0%</div>
-            </div>
-          </div>
-
-          <div class="matrix-grid">
-            <div class="matrix-cell">
-              <div class="matrix-title">True Positives (DDoS Caught)</div>
-              <div class="matrix-val" style="color:var(--danger)" id="matrix-tp">0</div>
-            </div>
-            <div class="matrix-cell">
-              <div class="matrix-title">False Positives (False Alarms)</div>
-              <div class="matrix-val" id="matrix-fp">0</div>
-            </div>
-            <div class="matrix-cell">
-              <div class="matrix-title">False Negatives (Missed)</div>
-              <div class="matrix-val" id="matrix-fn">0</div>
-            </div>
-            <div class="matrix-cell">
-              <div class="matrix-title">True Negatives (Benign Pass)</div>
-              <div class="matrix-val" style="color:var(--success)" id="matrix-tn">0</div>
-            </div>
+        <!-- FLEAM Repeat Offender Analysis -->
+        <div class="card" id="repeat-attackers-card" style="display: none;">
+          <h2 style="display:flex; align-items:center; gap:8px;">
+            <span>🛡️</span> FLEAM Attacker-Centric Device Analysis (Repeat Offenders)
+          </h2>
+          <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;">
+            Identifies source devices that repeatedly send malicious DDoS attack flows and automatically generates mitigation drop rules.
+          </p>
+          <div class="table-wrapper">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width: 50px;">Rank</th>
+                  <th>Source Device IP</th>
+                  <th style="width: 170px;">Attack Category</th>
+                  <th style="width: 120px;">DDoS Incidents</th>
+                  <th style="width: 100px;">Avg Conf</th>
+                  <th style="width: 140px;">Threat Status</th>
+                  <th>Feature Signature & Mitigation</th>
+                </tr>
+              </thead>
+              <tbody id="repeat-attackers-body"></tbody>
+            </table>
           </div>
         </div>
 
@@ -570,6 +519,9 @@
     <div class="tab-content" id="tab-live">
       <div class="alert-banner" id="live-alert-banner">
         🚨 ATTACK ALERT: Active DDoS flood traffic detected on interface!
+      </div>
+      <div class="alert-banner" id="live-device-alert-banner" style="display:none; background:rgba(239, 68, 68, 0.25); border-color:#ef4444; color:#fca5a5;">
+        ⚠️ <strong>REPEAT DDoS ATTACK DETECTED:</strong> <span id="device-alert-msg"></span>
       </div>
 
       <div class="card">
@@ -620,6 +572,39 @@
           <div class="stat-label">Benign Traffic</div>
           <div class="stat-value success" id="live-benign">0</div>
         </div>
+        <div class="stat-card">
+          <div class="stat-label">Blocked Devices</div>
+          <div class="stat-value danger" id="live-blocked-count" style="color: #f87171;">0</div>
+        </div>
+      </div>
+
+      <!-- Quarantined / Blocked Devices Card -->
+      <div class="card" id="blocked-devices-card" style="border: 1px solid var(--danger-border); background: var(--card-bg);">
+        <h2 style="display:flex; align-items:center; justify-content:space-between;">
+          <span style="display:flex; align-items:center; gap:8px;">
+            <span style="color:var(--danger)">🛑</span> Active Quarantined & Blocked Attacking Devices
+          </span>
+          <span style="font-size:12px; color:var(--text-muted); font-weight:normal;">Auto-quarantine & Real OS Firewall Enforcement</span>
+        </h2>
+        <div class="table-wrapper">
+          <table>
+            <thead>
+              <tr>
+                <th>Blocked Device IP</th>
+                <th>Reason / Trigger</th>
+                <th>OS Firewall Rule / Status</th>
+                <th style="width: 120px; text-align: center;">Action</th>
+              </tr>
+            </thead>
+            <tbody id="blocked-devices-body">
+              <tr id="no-blocked-row">
+                <td colspan="4" style="text-align: center; color: var(--text-muted); padding: 18px;">
+                  No devices currently quarantined. Devices sending repeated DDoS attacks will automatically appear here.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <div class="card">
@@ -635,11 +620,12 @@
                 <th style="width: 80px;">Packets</th>
                 <th style="width: 110px;">Probability</th>
                 <th style="width: 120px;">Verdict</th>
+                <th style="width: 110px; text-align: center;">Defense</th>
               </tr>
             </thead>
             <tbody id="live-table-body">
               <tr id="live-empty-row">
-                <td colspan="7" style="text-align: center; color: var(--text-muted); padding: 30px;">
+                <td colspan="8" style="text-align: center; color: var(--text-muted); padding: 30px;">
                   Waiting for network packets... Start capture and run <code>python src/simulate_ddos.py --continuous --interval 1</code> in another terminal.
                 </td>
               </tr>
@@ -825,19 +811,40 @@
       document.getElementById('res-benign-pct').textContent = benPct + '%';
       document.getElementById('res-progress-fill').style.width = atkPct + '%';
 
-      if (data.metrics) {
-        document.getElementById('metrics-card').style.display = 'block';
-        document.getElementById('metric-acc').textContent = data.metrics.accuracy + '%';
-        document.getElementById('metric-prec').textContent = data.metrics.precision + '%';
-        document.getElementById('metric-rec').textContent = data.metrics.recall + '%';
-        document.getElementById('metric-f1').textContent = data.metrics.f1 + '%';
-
-        document.getElementById('matrix-tp').textContent = data.metrics.tp.toLocaleString();
-        document.getElementById('matrix-tn').textContent = data.metrics.tn.toLocaleString();
-        document.getElementById('matrix-fp').textContent = data.metrics.fp.toLocaleString();
-        document.getElementById('matrix-fn').textContent = data.metrics.fn.toLocaleString();
+      // Render Repeat Attackers Table
+      const repeatCard = document.getElementById('repeat-attackers-card');
+      const repeatBody = document.getElementById('repeat-attackers-body');
+      repeatBody.innerHTML = '';
+      if (data.repeat_attackers && data.repeat_attackers.length > 0) {
+        repeatCard.style.display = 'block';
+        data.repeat_attackers.forEach((atk, idx) => {
+          const tr = document.createElement('tr');
+          const isCritical = atk.threat_level.includes('CRITICAL');
+          const badgeClass = isCritical ? 'badge-ddos' : 'badge-benign';
+          tr.innerHTML = `
+            <td><strong>#${idx + 1}</strong></td>
+            <td><code>${atk.ip}</code></td>
+            <td><strong style="color:var(--danger);">${atk.category || 'Malicious'}</strong></td>
+            <td><strong>${atk.attack_count.toLocaleString()}</strong> flows</td>
+            <td>${atk.avg_confidence}%</td>
+            <td><span class="badge ${badgeClass}">${atk.threat_level}</span></td>
+            <td>
+              <div style="font-size:12px; color:var(--text-muted); margin-bottom:4px;">${atk.signature || ''}</div>
+              <code>${atk.mitigation_rule}</code>
+            </td>
+          `;
+          repeatBody.appendChild(tr);
+        });
       } else {
-        document.getElementById('metrics-card').style.display = 'none';
+        repeatCard.style.display = 'block';
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td colspan="6" style="text-align: center; color: var(--text-muted); padding: 20px;">
+            ℹ️ <strong>Device Tracking Notice:</strong> No IP address headers (e.g. <code>Src IP</code>) were found in this CSV. 
+            Flow predictions are complete above. To analyze repeat device attacks, upload a file containing IP columns (such as <code>live_dataset.csv</code>).
+          </td>
+        `;
+        repeatBody.appendChild(tr);
       }
 
       const tbody = document.getElementById('csv-table-body');
@@ -881,6 +888,9 @@
             if (payload.verdict === 'DDoS') {
               triggerDDoSAlert();
             }
+            if (payload.repeat_alert) {
+              triggerDeviceAlert(payload.repeat_alert);
+            }
           }
         } catch (e) {
           console.error('SSE JSON error', e);
@@ -898,6 +908,18 @@
       }, 5000);
     }
 
+    let deviceAlertTimeout = null;
+    function triggerDeviceAlert(alert) {
+      const devBanner = document.getElementById('live-device-alert-banner');
+      const devMsg = document.getElementById('device-alert-msg');
+      devMsg.innerHTML = `Device <code>${alert.ip}</code> launched <strong>${alert.count}</strong> attacks! Status: <strong>${alert.level}</strong>. Rule: <code>${alert.rule}</code>`;
+      devBanner.style.display = 'block';
+      clearTimeout(deviceAlertTimeout);
+      deviceAlertTimeout = setTimeout(() => {
+        devBanner.style.display = 'none';
+      }, 8000);
+    }
+
     function addLiveRow(flow) {
       const tbody = document.getElementById('live-table-body');
       const emptyRow = document.getElementById('live-empty-row');
@@ -907,6 +929,14 @@
       if (flow.verdict === 'DDoS') tr.className = 'row-attack';
       const badgeClass = flow.verdict === 'DDoS' ? 'badge-ddos' : 'badge-benign';
 
+      const cleanIp = (flow.src || '').split(':')[0];
+      const isBlocked = !!flow.is_blocked;
+      const actionHtml = flow.verdict === 'DDoS' 
+        ? (isBlocked 
+            ? `<span class="badge badge-ddos" style="background:rgba(239,68,68,0.3); border:1px solid #ef4444;">🛑 BLOCKED</span>`
+            : `<button class="btn btn-danger" style="padding:2px 8px; font-size:11px;" onclick="blockDevice('${cleanIp}')">Block IP</button>`)
+        : `<span style="color:var(--text-muted); font-size:12px;">Allowed</span>`;
+
       tr.innerHTML = `
         <td>${flow.time}</td>
         <td><code>${flow.src}</code></td>
@@ -915,6 +945,7 @@
         <td>${flow.packets}</td>
         <td>${flow.probability.toFixed(4)}</td>
         <td><span class="badge ${badgeClass}">${flow.verdict}</span></td>
+        <td style="text-align: center;">${actionHtml}</td>
       `;
 
       tbody.insertBefore(tr, tbody.firstChild);
@@ -923,6 +954,78 @@
         tbody.removeChild(tbody.lastChild);
       }
     }
+
+    async function loadBlockedDevices() {
+      try {
+        const res = await fetch('/api/blocked-devices');
+        const data = await res.json();
+        const tbody = document.getElementById('blocked-devices-body');
+        const countBadge = document.getElementById('live-blocked-count');
+        const list = data.blocked || [];
+        countBadge.textContent = list.length;
+
+        tbody.innerHTML = '';
+        if (list.length === 0) {
+          tbody.innerHTML = `
+            <tr id="no-blocked-row">
+              <td colspan="4" style="text-align: center; color: var(--text-muted); padding: 18px;">
+                No devices currently quarantined. Devices sending repeated DDoS attacks will automatically appear here.
+              </td>
+            </tr>
+          `;
+          return;
+        }
+
+        list.forEach(item => {
+          const tr = document.createElement('tr');
+          const fwStatus = item.firewall_status || 'Applied';
+          tr.innerHTML = `
+            <td><code><strong>${item.ip}</strong></code></td>
+            <td><span style="color: #f87171;">${item.reason}</span></td>
+            <td>
+              <code>${item.rule}</code>
+              <div style="font-size:11px; color:#38bdf8; margin-top:3px;">OS Status: ${fwStatus}</div>
+            </td>
+            <td style="text-align: center;">
+              <button class="btn btn-success" style="padding: 3px 10px; font-size: 11px;" onclick="unblockDevice('${item.ip}')">Unblock</button>
+            </td>
+          `;
+          tbody.appendChild(tr);
+        });
+      } catch (e) {
+        console.error('Failed to load blocked devices', e);
+      }
+    }
+
+    async function blockDevice(ip) {
+      if (!ip || ip === '0.0.0.0') return;
+      try {
+        await fetch('/api/block-device', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ip: ip })
+        });
+        loadBlockedDevices();
+      } catch (e) {
+        console.error('Failed to block device', e);
+      }
+    }
+
+    async function unblockDevice(ip) {
+      try {
+        await fetch('/api/unblock-device', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ip: ip })
+        });
+        loadBlockedDevices();
+      } catch (e) {
+        console.error('Failed to unblock device', e);
+      }
+    }
+
+    setInterval(loadBlockedDevices, 4000);
+    loadBlockedDevices();
 
     function showLiveError(msg) {
       const box = document.getElementById('live-error-box');
